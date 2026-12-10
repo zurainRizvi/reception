@@ -36,6 +36,30 @@ export default function RsvpCard({ locale }: { locale: Locale }) {
   } | null>(null);
   const [cloudSaveError, setCloudSaveError] = useState(false);
 
+  // Re-send any reply that failed to reach the host list earlier (e.g. during an outage).
+  useEffect(() => {
+    let alive = true;
+    const flush = () => {
+      if (!rsvpService.pendingCount()) return;
+      void rsvpService.flushPending().then((left) => {
+        if (alive && left === 0) setCloudSaveError(false);
+      });
+    };
+    flush();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') flush();
+    };
+    window.addEventListener('online', flush);
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(flush, 60_000);
+    return () => {
+      alive = false;
+      window.removeEventListener('online', flush);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
+  }, []);
+
   const getMain = () => document.querySelector('main');
 
   const setSnapEnabled = (enabled: boolean) => {
@@ -539,8 +563,8 @@ export default function RsvpCard({ locale }: { locale: Locale }) {
             {cloudSaveError ? (
               <p style={{ color: '#9a4a4a', fontSize: 12, lineHeight: 1.5, marginTop: 8 }}>
                 {isRtl
-                  ? 'کلاؤڈ پر محفوظ نہیں ہو سکا — براہِ کرم کچھ دیر بعد دوبارہ کوشش کریں'
-                  : 'Could not sync to the host list — please try again shortly'}
+                  ? 'آپ کا جواب اس فون پر محفوظ ہے — یہ خود بخود میزبانوں تک پہنچ جائے گا'
+                  : 'Saved on this phone — it will reach the hosts automatically, no need to resend'}
               </p>
             ) : null}
             <button

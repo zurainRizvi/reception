@@ -194,4 +194,79 @@ function createRsvpService(): RSVPService {
   return new LocalRSVPService();
 }
 
-export const rsvpService: RSVPService = createRsvpService();
+/**
+ * Failed cloud saves are kept on this device and re-sent automatically
+ * (on next visit, when the phone comes back online, or when the tab regains focus),
+ * so an outage never loses a guest's reply. localStorage is per-site, so one key is enough.
+ */
+const PENDING_KEY = 'noor-e-safar-rsvp-pending';
+
+function readPending(): RSVPSubmission[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PENDING_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePending(list: RSVPSubmission[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (list.length) localStorage.setItem(PENDING_KEY, JSON.stringify(list));
+    else localStorage.removeItem(PENDING_KEY);
+  } catch {
+    // storage full / blocked — nothing more we can do
+  }
+}
+
+export type RetryingRSVPService = RSVPService & {
+  /** Re-send queued replies. Resolves to how many are still waiting. */
+  flushPending(): Promise<number>;
+  pendingCount(): number;
+};
+
+function withRetry(inner: RSVPService): RetryingRSVPService {
+  let flushing: Promise<number> | null = null;
+
+  const flushPending = () => {
+    if (flushing) return flushing;
+    flushing = (async () => {
+      let queue = readPending();
+      while (queue.length) {
+        try {
+          await inner.submit(queue[0]);
+        } catch {
+          break; // still offline — try again next time
+        }
+        queue = readPending().filter((p) => p.submittedAt !== queue[0].submittedAt);
+        writePending(queue);
+      }
+      return queue.length;
+    })().finally(() => {
+      flushing = null;
+    });
+    return flushing;
+  };
+
+  return {
+    async submit(data) {
+      try {
+        await inner.submit(data);
+      } catch (err) {
+        writePending([...readPending().filter((p) => p.submittedAt !== data.submittedAt), data]);
+        throw err;
+      }
+    },
+    getAll: () => inner.getAll(),
+    clearAll: () => inner.clearAll(),
+    hasSubmitted: () => inner.hasSubmitted() || readPending().length > 0,
+    getLast: () => inner.getLast() ?? readPending().at(-1) ?? null,
+    flushPending,
+    pendingCount: () => readPending().length,
+  };
+}
+
+export const rsvpService: RetryingRSVPService = withRetry(createRsvpService());
